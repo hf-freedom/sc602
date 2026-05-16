@@ -1,0 +1,964 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>社区团购履约系统</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { padding-top: 20px; }
+        .nav-tabs { margin-bottom: 20px; }
+        .card { margin-bottom: 20px; }
+        .status-badge { font-size: 0.8em; }
+    </style>
+</head>
+<body>
+<div id="app" class="container">
+    <h1 class="text-center mb-4">社区团购履约系统</h1>
+
+    <ul class="nav nav-tabs">
+        <li class="nav-item">
+            <a class="nav-link" :class="{ active: activeTab === 'order' }" @click="activeTab = 'order'" href="#">下单管理</a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link" :class="{ active: activeTab === 'leader' }" @click="activeTab = 'leader'" href="#">团长管理</a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link" :class="{ active: activeTab === 'verify' }" @click="activeTab = 'verify'" href="#">提货核销</a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link" :class="{ active: activeTab === 'exception' }" @click="activeTab = 'exception'" href="#">异常处理</a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link" :class="{ active: activeTab === 'statistics' }" @click="activeTab = 'statistics'" href="#">数据统计</a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link" :class="{ active: activeTab === 'data' }" @click="activeTab = 'data'" href="#">基础数据</a>
+        </li>
+    </ul>
+
+    <!-- 下单管理 -->
+    <div v-if="activeTab === 'order'">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                创建订单
+                <span class="badge bg-info ms-2">
+                    💡 提示：创建订单后需点击「立即支付」才能锁定库存并参与团购
+                </span>
+            </div>
+            <div class="card-body">
+                <form @submit.prevent="createOrder">
+                    <div class="row">
+                        <div class="col-md-3 mb-3">
+                            <label>选择用户</label>
+                            <select v-model="newOrder.userId" class="form-select" required>
+                                <option value="">请选择</option>
+                                <option v-for="user in users" :key="user.id" :value="user.id">{{ user.name }}</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3 mb-3">
+                            <label>选择团购活动</label>
+                            <select v-model="newOrder.activityId" class="form-select" required>
+                                <option value="">请选择</option>
+                                <option v-for="activity in activities" :key="activity.id" :value="activity.id">
+                                    {{ activity.productName }} ({{ activity.groupBuyPrice }}元)
+                                </option>
+                            </select>
+                        </div>
+                        <div class="col-md-3 mb-3">
+                            <label>选择团长</label>
+                            <select v-model="newOrder.leaderId" class="form-select" required>
+                                <option value="">请选择</option>
+                                <option v-for="leader in leaders" :key="leader.id" :value="leader.id">{{ leader.name }}</option>
+                            </select>
+                        </div>
+                        <div class="col-md-2 mb-3">
+                            <label>数量</label>
+                            <input type="number" v-model.number="newOrder.quantity" class="form-control" min="1" required>
+                        </div>
+                        <div class="col-md-1 mb-3">
+                            <label>&nbsp;</label>
+                            <button type="submit" class="btn btn-primary d-block">创建</button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                订单列表
+                <div>
+                    <button @click="triggerRefundTask" class="btn btn-sm btn-danger me-2">🔄 执行未成团退款</button>
+                    <button @click="loadOrders" class="btn btn-sm btn-outline-secondary">刷新</button>
+                </div>
+            </div>
+            <div class="card-body">
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>订单号</th>
+                            <th>商品</th>
+                            <th>用户</th>
+                            <th>团长</th>
+                            <th>数量</th>
+                            <th>金额</th>
+                            <th>状态</th>
+                            <th>提货码</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="order in orders" :key="order.id">
+                            <td>{{ order.orderNo }}</td>
+                            <td>{{ order.productName }}</td>
+                            <td>{{ order.userName }}</td>
+                            <td>{{ order.leaderName }}</td>
+                            <td>{{ order.quantity }}</td>
+                            <td>¥{{ order.totalAmount }}</td>
+                            <td>
+                                <span class="badge" :class="getStatusBadgeClass(order.status)">
+                                    {{ getStatusDesc(order.status) }}
+                                </span>
+                            </td>
+                            <td>{{ order.pickUpCode || '-' }}</td>
+                            <td style="white-space: nowrap;">
+                                <button v-if="order.status === 'PENDING_PAYMENT'" 
+                                        @click="payOrder(order.id)" 
+                                        class="btn btn-sm btn-success">
+                                    立即支付
+                                </button>
+                                <span v-if="order.status === 'PAID'" class="badge bg-success">
+                                    已锁定库存
+                                </span>
+                                <span v-if="order.status === 'GROUP_FORMED'" class="badge bg-warning">
+                                    已成团待配送
+                                </span>
+                                <span v-if="order.status === 'VERIFIED'" class="badge bg-info">
+                                    已核销
+                                </span>
+                                <span v-if="order.status === 'REFUNDING'" class="badge bg-warning text-dark">
+                                    退款中
+                                </span>
+                                <span v-if="order.status === 'REFUNDED'" class="badge bg-secondary">
+                                    已退款
+                                </span>
+                                <span v-if="order.status === 'CANCELLED'" class="badge bg-danger">
+                                    已取消
+                                </span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- 团长管理 -->
+    <div v-if="activeTab === 'leader'">
+        <div class="card">
+            <div class="card-header">
+                <div class="row">
+                    <div class="col-md-6">
+                        <label>选择团长查看待配送订单</label>
+                        <select v-model="selectedLeaderId" class="form-select" @change="loadLeaderOrders">
+                            <option value="">请选择</option>
+                            <option v-for="leader in leaders" :key="leader.id" :value="leader.id">{{ leader.name }}</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="card-body" v-if="selectedLeaderId">
+                <h5>待配送订单 ({{ leaderPendingOrders.length }})</h5>
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>订单号</th>
+                            <th>商品</th>
+                            <th>用户</th>
+                            <th>数量</th>
+                            <th>状态</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="order in leaderPendingOrders" :key="order.id">
+                            <td>{{ order.orderNo }}</td>
+                            <td>{{ order.productName }}</td>
+                            <td>{{ order.userName }}</td>
+                            <td>{{ order.quantity }}</td>
+                            <td><span class="badge bg-info">{{ getStatusDesc(order.status) }}</span></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                配送批次管理
+                <div>
+                    <button @click="createDeliveryBatches" class="btn btn-sm btn-primary me-2">生成配送批次</button>
+                    <button @click="loadDeliveryBatches" class="btn btn-sm btn-outline-secondary">刷新</button>
+                </div>
+            </div>
+            <div class="card-body">
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>批次号</th>
+                            <th>小区</th>
+                            <th>团长</th>
+                            <th>订单数</th>
+                            <th>状态</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="batch in deliveryBatches" :key="batch.id">
+                            <td>{{ batch.batchNo }}</td>
+                            <td>{{ batch.communityName }}</td>
+                            <td>{{ batch.leaderName }}</td>
+                            <td>{{ batch.orderCount }}</td>
+                            <td>
+                                <span class="badge" :class="batch.leaderConfirmed ? 'bg-success' : 'bg-warning'">
+                                    {{ batch.leaderConfirmed ? '已确认收货' : '待确认' }}
+                                </span>
+                            </td>
+                            <td>
+                                <button v-if="!batch.leaderConfirmed" 
+                                        @click="confirmDelivery(batch.id)" 
+                                        class="btn btn-sm btn-success">
+                                    确认收货
+                                </button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- 提货核销 -->
+    <div v-if="activeTab === 'verify'">
+        <div class="card">
+            <div class="card-header">提货核销</div>
+            <div class="card-body">
+                <form @submit.prevent="verifyOrder" class="row">
+                    <div class="col-md-4 mb-3">
+                        <label>输入提货码</label>
+                        <input type="text" v-model="pickUpCode" class="form-control" placeholder="请输入6位提货码" required>
+                    </div>
+                    <div class="col-md-2 mb-3">
+                        <label>&nbsp;</label>
+                        <button type="submit" class="btn btn-success d-block">核销</button>
+                    </div>
+                </form>
+                <div v-if="verifyResult" class="alert" :class="verifySuccess ? 'alert-success' : 'alert-danger'">
+                    {{ verifyResult }}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 异常处理 -->
+    <div v-if="activeTab === 'exception'">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                异常订单列表
+                <button @click="loadExceptionOrders" class="btn btn-sm btn-outline-secondary">刷新</button>
+            </div>
+            <div class="card-body">
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>订单号</th>
+                            <th>异常原因</th>
+                            <th>状态</th>
+                            <th>处理人</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="ex in exceptionOrders" :key="ex.id">
+                            <td>{{ ex.orderNo }}</td>
+                            <td>{{ ex.reason }}</td>
+                            <td>
+                                <span class="badge" :class="ex.processed ? 'bg-success' : 'bg-danger'">
+                                    {{ ex.processed ? '已处理' : '待处理' }}
+                                </span>
+                            </td>
+                            <td>{{ ex.processor || '-' }}</td>
+                            <td>
+                                <button v-if="!ex.processed" 
+                                        @click="processException(ex.id)" 
+                                        class="btn btn-sm btn-warning">
+                                    处理
+                                </button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- 数据统计 -->
+    <div v-if="activeTab === 'statistics'">
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                定时任务操作
+                <span class="text-muted small">系统每小时自动执行未成团退款，每日凌晨2点自动生成统计</span>
+            </div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-6">
+                        <div class="card bg-light border-0">
+                            <div class="card-body">
+                                <h6 class="card-title">🔄 未成团退款任务</h6>
+                                <p class="card-text small text-muted">
+                                    对已结束但未达到成团人数的团购活动，自动为所有已支付订单发起退款
+                                </p>
+                                <button @click="triggerRefundTask" class="btn btn-danger">
+                                    立即执行退款
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="card bg-light border-0">
+                            <div class="card-body">
+                                <h6 class="card-title">📊 每日统计任务</h6>
+                                <p class="card-text small text-muted">
+                                    统计成团率、退款率、履约完成率等核心指标
+                                </p>
+                                <button @click="triggerStatisticsTask" class="btn btn-primary me-2">
+                                    生成今日统计
+                                </button>
+                                <button @click="loadStatistics" class="btn btn-outline-secondary">刷新</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">每日统计报表</div>
+            <div class="card-body">
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>统计日期</th>
+                            <th>总订单数</th>
+                            <th>成团订单数</th>
+                            <th>退款订单数</th>
+                            <th>已核销订单数</th>
+                            <th>成团率</th>
+                            <th>退款率</th>
+                            <th>履约完成率</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="stat in statistics" :key="stat.id">
+                            <td>{{ stat.statisticsDate }}</td>
+                            <td>{{ stat.totalOrders }}</td>
+                            <td>{{ stat.groupFormedOrders }}</td>
+                            <td>{{ stat.refundedOrders }}</td>
+                            <td>{{ stat.verifiedOrders }}</td>
+                            <td>{{ stat.groupFormRate }}%</td>
+                            <td>{{ stat.refundRate }}%</td>
+                            <td>{{ stat.leaderFulfillmentRate }}%</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div v-if="activeTab === 'data'">
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                用户管理
+                <button @click="showAddUser = !showAddUser" class="btn btn-sm btn-primary">添加用户</button>
+            </div>
+            <div class="card-body">
+                <form v-if="showAddUser" @submit.prevent="addUser" class="mb-3">
+                    <div class="row">
+                        <div class="col-md-3 mb-2">
+                            <input type="text" v-model="newUser.name" class="form-control" placeholder="用户名" required>
+                        </div>
+                        <div class="col-md-3 mb-2">
+                            <input type="text" v-model="newUser.phone" class="form-control" placeholder="手机号" required>
+                        </div>
+                        <div class="col-md-3 mb-2">
+                            <select v-model="newUser.communityId" class="form-select" required>
+                                <option value="">选择小区</option>
+                                <option v-for="c in communities" :key="c.id" :value="c.id">{{ c.name }}</option>
+                            </select>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="text" v-model="newUser.address" class="form-control" placeholder="地址">
+                        </div>
+                        <div class="col-md-1 mb-2">
+                            <button type="submit" class="btn btn-success d-block">保存</button>
+                        </div>
+                    </div>
+                </form>
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>用户名</th>
+                            <th>手机号</th>
+                            <th>小区</th>
+                            <th>地址</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="user in users" :key="user.id">
+                            <td>{{ user.name }}</td>
+                            <td>{{ user.phone }}</td>
+                            <td>{{ getCommunityName(user.communityId) }}</td>
+                            <td>{{ user.address }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                团长管理
+                <button @click="showAddLeader = !showAddLeader" class="btn btn-sm btn-primary">添加团长</button>
+            </div>
+            <div class="card-body">
+                <form v-if="showAddLeader" @submit.prevent="addLeader" class="mb-3">
+                    <div class="row">
+                        <div class="col-md-3 mb-2">
+                            <input type="text" v-model="newLeader.name" class="form-control" placeholder="团长姓名" required>
+                        </div>
+                        <div class="col-md-3 mb-2">
+                            <input type="text" v-model="newLeader.phone" class="form-control" placeholder="手机号" required>
+                        </div>
+                        <div class="col-md-3 mb-2">
+                            <select v-model="newLeader.communityId" class="form-select" required>
+                                <option value="">选择小区</option>
+                                <option v-for="c in communities" :key="c.id" :value="c.id">{{ c.name }}</option>
+                            </select>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="text" v-model="newLeader.pickUpAddress" class="form-control" placeholder="自提点地址">
+                        </div>
+                        <div class="col-md-1 mb-2">
+                            <button type="submit" class="btn btn-success d-block">保存</button>
+                        </div>
+                    </div>
+                </form>
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>团长姓名</th>
+                            <th>手机号</th>
+                            <th>小区</th>
+                            <th>自提点地址</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="leader in leaders" :key="leader.id">
+                            <td>{{ leader.name }}</td>
+                            <td>{{ leader.phone }}</td>
+                            <td>{{ getCommunityName(leader.communityId) }}</td>
+                            <td>{{ leader.pickUpAddress }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                商品管理
+                <button @click="showAddProduct = !showAddProduct" class="btn btn-sm btn-primary">添加商品</button>
+            </div>
+            <div class="card-body">
+                <form v-if="showAddProduct" @submit.prevent="addProduct" class="mb-3">
+                    <div class="row">
+                        <div class="col-md-3 mb-2">
+                            <input type="text" v-model="newProduct.name" class="form-control" placeholder="商品名称" required>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="number" v-model.number="newProduct.price" class="form-control" placeholder="原价" step="0.01" required>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="number" v-model.number="newProduct.groupBuyPrice" class="form-control" placeholder="团购价" step="0.01" required>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="number" v-model.number="newProduct.stock" class="form-control" placeholder="库存" min="0" required>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="text" v-model="newProduct.description" class="form-control" placeholder="描述">
+                        </div>
+                        <div class="col-md-1 mb-2">
+                            <button type="submit" class="btn btn-success d-block">保存</button>
+                        </div>
+                    </div>
+                </form>
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>商品名称</th>
+                            <th>原价</th>
+                            <th>团购价</th>
+                            <th>库存</th>
+                            <th>锁定库存</th>
+                            <th>描述</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="product in products" :key="product.id">
+                            <td>{{ product.name }}</td>
+                            <td>¥{{ product.price }}</td>
+                            <td>¥{{ product.groupBuyPrice }}</td>
+                            <td>{{ product.stock }}</td>
+                            <td>{{ product.lockedStock }}</td>
+                            <td>{{ product.description }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                团购活动管理
+                <button @click="showAddActivity = !showAddActivity" class="btn btn-sm btn-primary">添加活动</button>
+            </div>
+            <div class="card-body">
+                <form v-if="showAddActivity" @submit.prevent="addActivity" class="mb-3">
+                    <div class="row">
+                        <div class="col-md-3 mb-2">
+                            <select v-model="newActivity.productId" class="form-select" required>
+                                <option value="">选择商品</option>
+                                <option v-for="p in products" :key="p.id" :value="p.id">{{ p.name }}</option>
+                            </select>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="number" v-model.number="newActivity.minGroupSize" class="form-control" placeholder="成团人数" min="1" required>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="date" v-model="newActivity.startDate" class="form-control" required>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="date" v-model="newActivity.endDate" class="form-control" required>
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <button type="submit" class="btn btn-success d-block">保存</button>
+                        </div>
+                    </div>
+                </form>
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>商品名称</th>
+                            <th>团购价</th>
+                            <th>成团进度</th>
+                            <th>开始时间</th>
+                            <th>结束时间</th>
+                            <th>状态</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="activity in activities" :key="activity.id">
+                            <td>{{ activity.productName }}</td>
+                            <td>¥{{ activity.groupBuyPrice }}</td>
+                            <td style="min-width: 180px;">
+                                <div class="d-flex align-items-center">
+                                    <div class="progress flex-grow-1 me-2" style="height: 20px;">
+                                        <div class="progress-bar" 
+                                             :class="activity.currentGroupSize >= activity.minGroupSize ? 'bg-success' : 'bg-primary'"
+                                             role="progressbar" 
+                                             :style="{ width: Math.min(100, (activity.currentGroupSize / activity.minGroupSize) * 100) + '%' }">
+                                            {{ activity.currentGroupSize }}/{{ activity.minGroupSize }}
+                                        </div>
+                                    </div>
+                                    <span v-if="activity.currentGroupSize >= activity.minGroupSize" class="badge bg-success">✅ 已成团</span>
+                                    <span v-else class="badge bg-warning">还差{{ activity.minGroupSize - activity.currentGroupSize }}人</span>
+                                </div>
+                            </td>
+                            <td>{{ activity.startTime }}</td>
+                            <td>{{ activity.endTime }}</td>
+                            <td>
+                                <span class="badge" :class="activity.status === 'GROUP_FORMED' ? 'bg-success' : 'bg-info'">
+                                    {{ getActivityStatusDesc(activity.status) }}
+                                </span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                小区管理
+                <button @click="showAddCommunity = !showAddCommunity" class="btn btn-sm btn-primary">添加小区</button>
+            </div>
+            <div class="card-body">
+                <form v-if="showAddCommunity" @submit.prevent="addCommunity" class="mb-3">
+                    <div class="row">
+                        <div class="col-md-4 mb-2">
+                            <input type="text" v-model="newCommunity.name" class="form-control" placeholder="小区名称" required>
+                        </div>
+                        <div class="col-md-4 mb-2">
+                            <input type="text" v-model="newCommunity.address" class="form-control" placeholder="地址">
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <input type="text" v-model="newCommunity.city" class="form-control" placeholder="城市">
+                        </div>
+                        <div class="col-md-2 mb-2">
+                            <button type="submit" class="btn btn-success d-block">保存</button>
+                        </div>
+                    </div>
+                </form>
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>小区名称</th>
+                            <th>地址</th>
+                            <th>城市</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="community in communities" :key="community.id">
+                            <td>{{ community.name }}</td>
+                            <td>{{ community.address }}</td>
+                            <td>{{ community.city }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+const { createApp } = Vue;
+
+createApp({
+    data() {
+        return {
+            activeTab: 'order',
+            users: [],
+            leaders: [],
+            communities: [],
+            products: [],
+            activities: [],
+            orders: [],
+            newOrder: {
+                userId: '',
+                activityId: '',
+                leaderId: '',
+                quantity: 1
+            },
+            showAddUser: false,
+            showAddLeader: false,
+            showAddProduct: false,
+            showAddActivity: false,
+            showAddCommunity: false,
+            newUser: { name: '', phone: '', communityId: '', address: '' },
+            newLeader: { name: '', phone: '', communityId: '', pickUpAddress: '' },
+            newProduct: { name: '', price: 0, groupBuyPrice: 0, stock: 0, description: '' },
+            newActivity: { productId: '', minGroupSize: 2, startDate: '', endDate: '' },
+            newCommunity: { name: '', address: '', city: '' },
+            selectedLeaderId: '',
+            leaderPendingOrders: [],
+            deliveryBatches: [],
+            pickUpCode: '',
+            verifyResult: '',
+            verifySuccess: false,
+            exceptionOrders: [],
+            statistics: []
+        };
+    },
+    mounted() {
+        this.loadAllData();
+    },
+    methods: {
+        async loadAllData() {
+            await Promise.all([
+                this.loadUsers(),
+                this.loadLeaders(),
+                this.loadCommunities(),
+                this.loadProducts(),
+                this.loadActivities(),
+                this.loadOrders(),
+                this.loadDeliveryBatches(),
+                this.loadExceptionOrders(),
+                this.loadStatistics()
+            ]);
+        },
+        getCommunityName(communityId) {
+            const community = this.communities.find(c => c.id === communityId);
+            return community ? community.name : '';
+        },
+        getActivityStatusDesc(status) {
+            const statusMap = {
+                'PENDING': '待开始',
+                'ONGOING': '进行中',
+                'GROUP_FORMED': '已成团',
+                'FAILED': '成团失败',
+                'FINISHED': '已结束'
+            };
+            return statusMap[status] || status;
+        },
+        getStatusDesc(status) {
+            const statusMap = {
+                'PENDING_PAYMENT': '待支付',
+                'PAID': '已支付',
+                'GROUP_FORMED': '已成团',
+                'WAITING_DELIVERY': '待配送',
+                'DELIVERING': '配送中',
+                'WAITING_PICKUP': '待提货',
+                'VERIFIED': '已核销',
+                'REFUNDING': '退款中',
+                'REFUNDED': '已退款',
+                'CANCELLED': '已取消'
+            };
+            return statusMap[status] || status;
+        },
+        getStatusBadgeClass(status) {
+            const classMap = {
+                'PENDING_PAYMENT': 'bg-warning text-dark',
+                'PAID': 'bg-success',
+                'GROUP_FORMED': 'bg-info',
+                'WAITING_DELIVERY': 'bg-primary',
+                'DELIVERING': 'bg-primary',
+                'WAITING_PICKUP': 'bg-info',
+                'VERIFIED': 'bg-success',
+                'REFUNDING': 'bg-warning text-dark',
+                'REFUNDED': 'bg-secondary',
+                'CANCELLED': 'bg-danger'
+            };
+            return classMap[status] || 'bg-secondary';
+        },
+        async triggerRefundTask() {
+            if (!confirm('确定要执行未成团退款任务吗？\n系统将对所有已结束但未成团的团购活动自动退款。')) {
+                return;
+            }
+            try {
+                const res = await axios.post('/api/common/trigger-refund-task');
+                const data = res.data.data;
+                let message = '✅ 退款任务执行完成！\n\n';
+                
+                if (data.refundCount > 0) {
+                    message += `📦 本次处理退款订单：${data.refundCount} 笔\n`;
+                    if (data.failedActivityCount > 0) {
+                        message += `❌ 成团失败活动：${data.failedActivityCount} 个\n\n`;
+                    }
+                    
+                    if (data.refundedOrders && data.refundedOrders.length > 0) {
+                        message += '━━━━━━━━━━━━━━━\n';
+                        message += '退款详情：\n';
+                        data.refundedOrders.forEach((order, index) => {
+                            message += `${index + 1}. 订单${order.orderNo} | ${order.userName} | ${order.productName} x${order.quantity} | ¥${order.refundAmount}\n`;
+                        });
+                    }
+                } else {
+                    message += '当前没有符合退款条件的订单。';
+                }
+                
+                alert(message);
+                await Promise.all([
+                    this.loadOrders(),
+                    this.loadActivities(),
+                    this.loadProducts()
+                ]);
+            } catch (e) {
+                alert('退款任务执行失败: ' + e.response.data.message);
+            }
+        },
+        async loadUsers() {
+            const res = await axios.get('/api/common/users');
+            this.users = res.data.data;
+        },
+        async addUser() {
+            await axios.post('/api/common/users', this.newUser);
+            alert('用户添加成功');
+            this.newUser = { name: '', phone: '', communityId: '', address: '' };
+            this.showAddUser = false;
+            await this.loadUsers();
+        },
+        async loadLeaders() {
+            const res = await axios.get('/api/common/leaders');
+            this.leaders = res.data.data;
+        },
+        async addLeader() {
+            await axios.post('/api/common/leaders', this.newLeader);
+            alert('团长添加成功');
+            this.newLeader = { name: '', phone: '', communityId: '', pickUpAddress: '' };
+            this.showAddLeader = false;
+            await this.loadLeaders();
+        },
+        async loadCommunities() {
+            const res = await axios.get('/api/common/communities');
+            this.communities = res.data.data;
+        },
+        async addCommunity() {
+            await axios.post('/api/common/communities', this.newCommunity);
+            alert('小区添加成功');
+            this.newCommunity = { name: '', address: '', city: '' };
+            this.showAddCommunity = false;
+            await this.loadCommunities();
+        },
+        async loadProducts() {
+            const res = await axios.get('/api/common/products');
+            this.products = res.data.data;
+        },
+        async addProduct() {
+            await axios.post('/api/common/products', this.newProduct);
+            alert('商品添加成功');
+            this.newProduct = { name: '', price: 0, groupBuyPrice: 0, stock: 0, description: '' };
+            this.showAddProduct = false;
+            await this.loadProducts();
+        },
+        async loadActivities() {
+            const res = await axios.get('/api/common/activities');
+            this.activities = res.data.data;
+        },
+        async addActivity() {
+            await axios.post('/api/common/activities', this.newActivity);
+            alert('活动添加成功');
+            this.newActivity = { productId: '', minGroupSize: 2, startDate: '', endDate: '' };
+            this.showAddActivity = false;
+            await this.loadActivities();
+        },
+        async loadOrders() {
+            const res = await axios.get('/api/orders');
+            this.orders = res.data.data;
+        },
+        async createOrder() {
+            try {
+                await axios.post('/api/orders/create', this.newOrder);
+                alert('订单创建成功');
+                this.loadOrders();
+                this.newOrder = { userId: '', activityId: '', leaderId: '', quantity: 1 };
+            } catch (e) {
+                alert('创建失败: ' + e.response.data.message);
+            }
+        },
+        async payOrder(orderId) {
+            try {
+                const res = await axios.post(`/api/orders/pay/${orderId}`);
+                const data = res.data.data;
+                const order = data.order;
+                const activity = data.activity;
+                
+                let message = `✅ 支付成功！\n\n`;
+                message += `📦 订单号：${order.orderNo}\n`;
+                message += `🎫 提货码：${order.pickUpCode}\n`;
+                message += `🔒 已锁定库存：${order.quantity} 件\n\n`;
+                message += `📊 团购进度：${data.currentGroupSize}/${data.minGroupSize} 人\n`;
+                
+                if (data.justFormed) {
+                    message += `\n🎉 恭喜！刚刚达到成团人数，团购已成功成团！`;
+                } else if (data.currentGroupSize >= data.minGroupSize) {
+                    message += `\n✅ 当前状态：已成团`;
+                } else {
+                    const need = data.minGroupSize - data.currentGroupSize;
+                    message += `\n⏳ 还差 ${need} 人即可成团`;
+                }
+                
+                alert(message);
+                await Promise.all([
+                    this.loadOrders(),
+                    this.loadActivities(),
+                    this.loadProducts()
+                ]);
+            } catch (e) {
+                alert('支付失败: ' + e.response.data.message);
+            }
+        },
+        async loadLeaderOrders() {
+            if (!this.selectedLeaderId) {
+                this.leaderPendingOrders = [];
+                return;
+            }
+            const res = await axios.get(`/api/common/leader/${this.selectedLeaderId}/pending-delivery`);
+            this.leaderPendingOrders = res.data.data;
+        },
+        async loadDeliveryBatches() {
+            const res = await axios.get('/api/common/delivery-batches');
+            this.deliveryBatches = res.data.data;
+        },
+        async createDeliveryBatches() {
+            try {
+                await axios.post('/api/common/delivery-batches/create');
+                alert('配送批次生成成功');
+                this.loadDeliveryBatches();
+                this.loadOrders();
+            } catch (e) {
+                alert('生成失败: ' + e.response.data.message);
+            }
+        },
+        async confirmDelivery(batchId) {
+            if (!confirm('确认已收到该批次的所有商品吗？\n确认后用户将可以使用提货码提货。')) {
+                return;
+            }
+            try {
+                const res = await axios.post(`/api/common/delivery-batches/${batchId}/confirm`);
+                const batch = res.data.data;
+                let message = '✅ 确认收货成功！\n\n';
+                message += `📦 批次号: ${batch.batchNo}\n`;
+                message += `👤 团长: ${batch.leaderName}\n`;
+                message += `📍 小区: ${batch.communityName}\n`;
+                message += `📋 包含订单: ${batch.orderCount} 笔\n\n`;
+                message += '💡 所有订单状态已更新为「待提货」，用户现在可以输入提货码提货。';
+                alert(message);
+                await Promise.all([
+                    this.loadDeliveryBatches(),
+                    this.loadOrders()
+                ]);
+            } catch (e) {
+                alert('操作失败: ' + e.response.data.message);
+            }
+        },
+        async verifyOrder() {
+            try {
+                const res = await axios.post('/api/common/verify', { pickUpCode: this.pickUpCode });
+                this.verifyResult = `核销成功！订单号: ${res.data.data.orderNo}`;
+                this.verifySuccess = true;
+                this.pickUpCode = '';
+                this.loadOrders();
+            } catch (e) {
+                this.verifyResult = '核销失败: ' + e.response.data.message;
+                this.verifySuccess = false;
+            }
+        },
+        async loadExceptionOrders() {
+            const res = await axios.get('/api/common/exception-orders');
+            this.exceptionOrders = res.data.data;
+        },
+        async processException(exceptionId) {
+            try {
+                await axios.post(`/api/common/exception-orders/${exceptionId}/process`, { processor: '管理员' });
+                alert('处理成功');
+                this.loadExceptionOrders();
+            } catch (e) {
+                alert('处理失败: ' + e.response.data.message);
+            }
+        },
+        async loadStatistics() {
+            const res = await axios.get('/api/common/statistics');
+            this.statistics = res.data.data;
+        },
+        async triggerStatisticsTask() {
+            await axios.post('/api/common/trigger-statistics-task');
+            alert('统计任务已执行');
+            this.loadStatistics();
+        }
+    }
+}).mount('#app');
+</script>
+</body>
+</html>
